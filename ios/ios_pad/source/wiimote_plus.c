@@ -165,18 +165,18 @@ static void wmlogHex(const char* prefix, const uint8_t* data, uint16_t len)
 #define CORE_HOME   0x0080
 
 // Classic controller ID (Classic Controller Pro)
-static const uint8_t classic_id[6] = { 0x01, 0x00, 0xa4, 0x20, 0x01, 0x01 };
+static const uint8_t classic_id[6] = { 0x00, 0x00, 0xa4, 0x20, 0x00, 0x00 }; // Nunchuk
 
-// Calibration of the emulated classic controller sticks (8 bit precision)
+#define ACCEL_ZERO_G   0x80
+#define ACCEL_ONE_G    0x9a
+
+// Calibration of the emulated sticks (8 bit precision)
 #define CC_CAL_CENTER  0x80
 #define CC_CAL_RADIUS  0x60
 
 // Pro controller axis range used by bloopair internally
 #define PRO_AXIS_MAX   1140
 
-// Emulated accelerometer (8 bit values like the eeprom calibration)
-#define ACCEL_ZERO_G   0x80
-#define ACCEL_ONE_G    0x9a
 
 // Controllers which were switched to Wii Remote Plus mode, so they come back
 // in that mode after reconnecting (kept until the console is rebooted)
@@ -186,6 +186,11 @@ static uint8_t knownWiimoteModeCount = 0;
 static int isRightJoycon(Controller* controller)
 {
     return controller->type == BLOOPAIR_CONTROLLER_SWITCH_JOYCON_RIGHT;
+}
+
+static int isLeftJoycon(Controller* controller)
+{
+    return controller->type == BLOOPAIR_CONTROLLER_SWITCH_JOYCON_LEFT;
 }
 
 static int findKnownBda(const uint8_t* bda)
@@ -306,6 +311,23 @@ static uint16_t buildCoreButtons(Controller* controller, const BloopairReportBuf
         return core;
     }
 
+    if (isLeftJoycon(controller)) {
+        const BloopairReportBuffer* raw = &controller->reportBuffer;
+        uint32_t b = raw->buttons;
+        if (b & BTN(SWITCH_BUTTON_RIGHT))   core |= CORE_A;
+        if (b & BTN(SWITCH_TRIGGER_ZL))     core |= CORE_B;
+        if (b & BTN(SWITCH_BUTTON_LEFT))    core |= CORE_ONE;
+        if (b & BTN(SWITCH_BUTTON_DOWN))    core |= CORE_TWO;
+        if (b & BTN(SWITCH_BUTTON_UP))      core |= CORE_PLUS;
+        if (b & BTN(SWITCH_BUTTON_MINUS))   core |= CORE_MINUS;
+        if (b & BTN(SWITCH_BUTTON_CAPTURE)) core |= CORE_HOME;
+        if (raw->left_stick_x >  500)       core |= CORE_RIGHT;
+        if (raw->left_stick_x < -500)       core |= CORE_LEFT;
+        if (raw->left_stick_y >  500)       core |= CORE_DOWN;
+        if (raw->left_stick_y < -500)       core |= CORE_UP;
+        return core;
+    }
+
     uint32_t b = mapped->buttons;
     if (b & BTN(BLOOPAIR_PRO_BUTTON_A))       core |= CORE_A;
     if (b & BTN(BLOOPAIR_PRO_TRIGGER_ZR))     core |= CORE_B;
@@ -334,7 +356,7 @@ static void sendStatusReport(Controller* controller, int extConnected)
     rep[1] = core >> 8;
     rep[2] = core & 0xff;
     // flags: 0x01 battery low, 0x02 extension connected, 0x04 speaker, 0x08 ir
-    uint8_t flags = (extConnected && wm->mplsActive) ? 0x02 : 0x00;
+    uint8_t flags = (extConnected && (wm->mplsActive || wm->hasNunchuk)) ? 0x02 : 0x00;
     if (controller->irEnabled) {
         flags |= 0x08;
     }
@@ -375,13 +397,17 @@ static uint8_t classicCalibrationByte(uint8_t offset)
     static uint8_t cal[16];
     static uint8_t calInit = 0;
     if (!calInit) {
-        for (int i = 0; i < 4; i++) {
-            cal[i * 3 + 0] = CC_CAL_CENTER + CC_CAL_RADIUS;
-            cal[i * 3 + 1] = CC_CAL_CENTER - CC_CAL_RADIUS;
-            cal[i * 3 + 2] = CC_CAL_CENTER;
+        // accelerometer: zero g, low bits, one g, low bits
+        for (int i = 0; i < 3; i++) {
+            cal[i] = ACCEL_ZERO_G;
+            cal[4 + i] = ACCEL_ONE_G;
         }
-        cal[12] = 0;
-        cal[13] = 0;
+        // stick: max, min, center for X and Y
+        for (int i = 0; i < 2; i++) {
+            cal[8 + i * 3 + 0] = CC_CAL_CENTER + CC_CAL_RADIUS;
+            cal[8 + i * 3 + 1] = CC_CAL_CENTER - CC_CAL_RADIUS;
+            cal[8 + i * 3 + 2] = CC_CAL_CENTER;
+        }
         uint8_t sum = 0x55;
         for (int i = 0; i < 14; i++) {
             sum += cal[i];
@@ -399,9 +425,6 @@ static uint8_t readClassicRegister(Controller* controller, uint8_t addr)
     if (addr >= 0x20 && addr < 0x40) {
         // calibration, repeated twice
         return classicCalibrationByte(addr - 0x20);
-    }
-    if (addr == 0xfe) {
-        return controller->wm.classicFormat;
     }
     if (addr >= 0xfa) {
         return classic_id[addr - 0xfa];
@@ -538,7 +561,7 @@ static void handleRead(Controller* controller, uint32_t address, uint16_t len)
         }
     }
 
-    if (region == REGION_CLASSIC) {
+    if (region == REGION_CLASSIC && !wm->hasNunchuk) {
         sendReadData(controller, 7, offset, NULL, 0);
         return;
     }
@@ -922,17 +945,17 @@ static void updateGyroBias(Controller* controller)
 }
 
 // Emulated pointer: integrate the gyro and draw the two sensor bar dots
-#define PTR_MAX_X   25600
-#define PTR_MAX_Y   19200
-#define PTR_DIVIDER 64   // lower = faster cursor
+#define PTR_MAX_X   32000
+#define PTR_MAX_Y   24000
+#define PTR_DIVIDER 80   // lower = faster cursor
 #define DOT_HALF    75   // half the distance between the dots
 
 static void updatePointer(Controller* controller)
 {
     WiimotePlusState* wm = &controller->wm;
 
-    // R = put the cursor back in the middle
-    uint32_t center = BTN(SWITCH_TRIGGER_R);
+    // R (right Joy-Con) or L (left Joy-Con) = put the cursor back in the middle
+    uint32_t center = isLeftJoycon(controller) ? BTN(SWITCH_TRIGGER_L) : BTN(SWITCH_TRIGGER_R);
     if (controller->reportBuffer.buttons & center) {
         wm->ptrX = 0;
         wm->ptrY = 0;
@@ -1000,7 +1023,7 @@ static void buildMplsData(Controller* controller, uint8_t* out)
     uint16_t r = gyroToMpls(roll, &rs);
     uint16_t y = gyroToMpls(yaw, &ys);
 
-    int extConnected = 0; // nothing plugged into the remote
+    int extConnected = wm->hasNunchuk;
 
     out[0] = y & 0xff;
     out[1] = r & 0xff;
@@ -1034,6 +1057,42 @@ static void buildAccel(Controller* controller, uint8_t* acc, uint16_t* coreLsb)
     *coreLsb = ((x & 0x3) << 13) | (((y >> 1) & 1) << 5) | (((z >> 1) & 1) << 6);
 }
 
+// A left Joy-Con which was switched to Nunchuk mode
+static Controller* findNunchuk(void)
+{
+    for (int i = 0; i < BTA_HH_MAX_KNOWN; i++) {
+        Controller* c = &controllers[i];
+        if (c->isInitialized && c->isReady && c->wm.nunchuk) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+// passthrough = format used while the MotionPlus alternates with the Nunchuk
+static void buildNunchukData(Controller* left, uint8_t* out, int passthrough)
+{
+    const BloopairReportBuffer* raw = &left->reportBuffer;
+    uint8_t acc[3];
+    uint16_t lsb;
+    buildAccel(left, acc, &lsb);
+
+    uint8_t c = (raw->buttons & BTN(SWITCH_TRIGGER_L)) ? 0 : 1;  // active low
+    uint8_t z = (raw->buttons & BTN(SWITCH_TRIGGER_ZL)) ? 0 : 1;
+
+    out[0] = axisTo8(raw->left_stick_x, 0);
+    out[1] = axisTo8(raw->left_stick_y, 1);
+    out[2] = acc[0];
+    out[3] = acc[1];
+    if (passthrough) {
+        out[4] = (acc[2] & 0xfe) | 0x01;
+        out[5] = ((acc[2] & 0x01) << 7) | (c << 3) | (z << 2);
+    } else {
+        out[4] = acc[2];
+        out[5] = (c << 1) | z;
+    }
+}
+
 static void sendInput(Controller* controller)
 {
     WiimotePlusState* wm = &controller->wm;
@@ -1047,10 +1106,19 @@ static void sendInput(Controller* controller)
     uint8_t ext[21];
     memset(ext, 0, sizeof(ext));
 
+    Controller* nunchuk = wm->hasNunchuk ? findNunchuk() : NULL;
     if (wm->mplsActive) {
-        buildMplsData(controller, ext);
+        wm->mplsFrame ^= 1;
+        if (nunchuk && wm->mplsMode == MPLS_MODE_NUNCHUK && !wm->mplsFrame) {
+            buildNunchukData(nunchuk, ext, 1);
+        } else {
+            buildMplsData(controller, ext);
+        }
     } else {
         memset(ext, 0xff, sizeof(ext));
+        if (nunchuk) {
+            buildNunchukData(nunchuk, ext, 0);
+        }
     }
 
     uint8_t acc[3];
@@ -1100,6 +1168,9 @@ static void sendInput(Controller* controller)
         pos += irLen;
     }
     if (extBytes) {
+        if (!wm->mplsActive && wm->extEncrypted) {
+            wiimoteEncrypt(&controller->cryptoState, ext, ext, 0, extBytes);
+        }
         memcpy(&rep[pos], ext, extBytes);
         pos += extBytes;
     }
@@ -1235,6 +1306,10 @@ int WiimotePlus_Tick(Controller* controller)
             const uint32_t jc = BTN(SWITCH_BUTTON_PLUS) | BTN(SWITCH_BUTTON_STICK_R);
             pressed = (controller->reportBuffer.buttons & jc) == jc;
         }
+        if (isLeftJoycon(controller)) {
+            const uint32_t jc = BTN(SWITCH_BUTTON_MINUS) | BTN(SWITCH_BUTTON_STICK_L);
+            pressed = (controller->reportBuffer.buttons & jc) == jc;
+        }
         if (pressed) {
             if (!wm->comboLatched && ++wm->comboTicks >= COMBO_HOLD_TICKS) {
                 wm->comboLatched = 1;
@@ -1254,8 +1329,42 @@ int WiimotePlus_Tick(Controller* controller)
         sendStatusReport(controller, 1);
     }
 
+    // left Joy-Con: Minus + Capture held for a second = use it as a Nunchuk
+    if (controller->isReady && isLeftJoycon(controller)) {
+        const uint32_t jc = BTN(SWITCH_BUTTON_MINUS) | BTN(SWITCH_BUTTON_CAPTURE);
+        if ((controller->reportBuffer.buttons & jc) == jc) {
+            if (!wm->macroLatched && ++wm->macroHoldTicks >= COMBO_HOLD_TICKS) {
+                int enable = !wm->nunchuk;
+                if (wm->active) {
+                    setMode(controller, 0);
+                }
+                wm->nunchuk = enable;
+                wm->macroLatched = 1;
+                wm->macroHoldTicks = 0;
+                wm->rumbleDouble = enable;
+                wm->rumbleOn = 0;
+                wm->rumbleTicks = enable ? FEEDBACK_DOUBLE_TICKS : FEEDBACK_LONG_TICKS;
+            }
+        } else {
+            wm->macroHoldTicks = 0;
+            wm->macroLatched = 0;
+        }
+        if (wm->nunchuk) {
+            return 1; // don't send its own reports
+        }
+    }
+
     if (!wm->active) {
         return 0;
+    }
+
+    int plugged = findNunchuk() != NULL;
+    if (plugged != wm->hasNunchuk && wm->pendingStatusTicks == 0) {
+        wm->hasNunchuk = plugged;
+        wm->extEncrypted = 0;
+        wm->f0Written = 0;
+        memset(controller->extensionKey, 0, sizeof(controller->extensionKey));
+        signalExtensionChange(controller);
     }
 
     // MotionPlus challenge progress

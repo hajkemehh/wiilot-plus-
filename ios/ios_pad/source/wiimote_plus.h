@@ -60,6 +60,9 @@ typedef struct {
     int32_t gyroBias[3];
     int16_t prevGyro[3];
     uint8_t stillTicks;
+    // Left Joy-Con acting as a Nunchuk / Wii Remote which has a Nunchuk plugged in
+    uint8_t nunchuk;
+    uint8_t hasNunchuk;
     // Emulated pointer position
     int32_t ptrX;
     int32_t ptrY;
