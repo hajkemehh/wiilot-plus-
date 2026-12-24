@@ -26,16 +26,15 @@ Make sure you're using Aroma or Tiramisu. Follow https://wiiu.hacks.guide/#/ to 
 
 If a controller had been paired in the past, simply turn it on again and it should reconnect.
 
-## Wii Remote Plus mode (gyro aiming) — unofficial fork
-This fork adds an experimental mode that makes a controller with a gyroscope show up as a
-**Wii Remote Plus (with built-in MotionPlus) and a Classic Controller Pro attached**.
-Games that read MotionPlus data from a Wii Remote Plus + Classic Controller can then use
-your controller's gyro, for example Splatoon's hidden Battle Dojo motion controls for the TV player.
+## Wii Remote Plus mode for joycons — unofficial fork
+This fork adds an experimental mode that makes a joycon show up as a
+**Wii Remote Plus (with built-in MotionPlus) .**
+Games that read MotionPlus data from a Wii Remote Plus  can then use
+your joycon, for example  in wii u menu you can use motion without sensor bar or play just dance or other game that only need wiimote motion plus.
 
-Supported controllers: DualSense / DualSense Edge, DualShock 4, Switch Pro Controller and Joy-Cons.
+Supported controllers: DualSense / DualSense Edge, DualShock 4, Switch Pro Controller and Joy-Cons(only joy-cons tested).
 
-**Toggle:** hold `Minus + left stick click + right stick click` (in the Pro Controller button layout;
-on a DualSense that's Create + L3 + R3) for one second. Two short buzzes = Wii Remote Plus mode, one long buzz = back to Pro Controller mode.
+**Toggle:** hold `Minus  or plus + stick click `  for one second. Two short buzzes = Wii Remote Plus mode, one long buzz = back to Pro Controller mode.
 The mode is remembered for that controller, also after restarting the console
 (stored in `sd:/wiiu/bloopair/wmplus_mode.bin`), so you only have to switch once.
 
@@ -48,18 +47,9 @@ Games that need a real Wii U Pro Controller don't work with a controller in this
 same combo for those.
 
 In Wii Remote Plus mode:
-- Buttons and sticks are reported through the emulated Classic Controller (same layout as the Pro Controller).
-- Left stick click = Wii Remote **1**, right stick click (or DualSense/DualShock touchpad click) = Wii Remote **2**.
-- The gyro is reported through the emulated MotionPlus, the accelerometer through the Wii Remote.
-- Gyro drift is compensated automatically while the controller is held still.
-
-### Splatoon Battle Dojo with gyro
-1. Switch your controller to Wii Remote Plus mode and reconnect it (see above, only needed once).
-2. In Battle Dojo, on the controller selection screen, hold `Plus + Minus` for one second. The controller buzzes
-   briefly and enters the whole code for you (hold D-pad down + B, press ZL + ZR, then Wii Remote "2").
-   If nothing happens, try again: every second run uses a slightly different timing for the last press.
-   You can also do it by hand: hold D-pad down + B, press ZR and ZL, then press right stick click (Wii Remote "2").
-3. The axis directions and accelerometer orientation were tuned by hand with a Switch Pro Controller in Splatoon. Other controllers may need different signs (see `buildMplsData` / `buildAccel` in `wiimote_plus.c`).
+- A is A , B is ZR or ZL(depends on what joy-con you use) **2**
+- Analog works like d-pad **2**.
+- Motion works like wiimote plus (you can also use r or l to reset pointer position).
 
 Debug logging of the Wii Remote protocol to `sd:/wiiu/bloopair/wmplus.txt` can be enabled by building with `-DWMPLUS_LOG`.
 
@@ -72,3 +62,4 @@ Koopair is the Bloopair companion app which comes with Bloopair.
 <img src="https://i.imgur.com/w4CaDXL.png" width="23%"></img> <img src="https://i.imgur.com/ugzZorg.png" width="23%"></img> <img src="https://i.imgur.com/Zf3XoBZ.png" width="23%"></img> <img src="https://i.imgur.com/VUnR3S8.png" width="23%"></img>
 <img src="https://i.imgur.com/E4CqggT.png" width="23%"></img> <img src="https://i.imgur.com/eaych2U.png" width="23%"></img> <img src="https://i.imgur.com/CFLP3WL.png" width="23%"></img> <img src="https://i.imgur.com/7GbLf2P.png" width="23%"></img>
 
+(its fork of fork )
