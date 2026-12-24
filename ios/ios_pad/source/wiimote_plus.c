@@ -27,6 +27,7 @@
 #include "wiimote_plus_consts.h"
 #include "fsa.h"
 #include "wud.h"
+#include <bloopair/controllers/switch_controller.h>
 
 // from controllers/switch_controller.c
 void controllerSetLed_switch(Controller* controller, uint8_t led);
@@ -182,6 +183,11 @@ static const uint8_t classic_id[6] = { 0x01, 0x00, 0xa4, 0x20, 0x01, 0x01 };
 static uint8_t knownWiimoteModeBdas[BTA_HH_MAX_KNOWN][6];
 static uint8_t knownWiimoteModeCount = 0;
 
+static int isRightJoycon(Controller* controller)
+{
+    return controller->type == BLOOPAIR_CONTROLLER_SWITCH_JOYCON_RIGHT;
+}
+
 static int findKnownBda(const uint8_t* bda)
 {
     for (int i = 0; i < knownWiimoteModeCount; i++) {
@@ -278,16 +284,40 @@ int WiimotePlus_IsSupported(Controller* controller)
 /* Reports to the console                                                    */
 /* ------------------------------------------------------------------------- */
 
-static uint16_t buildCoreButtons(const BloopairReportBuffer* mapped)
+// Right Joy-Con held upright like a Wii Remote, raw (unmapped) buttons are used
+static uint16_t buildCoreButtons(Controller* controller, const BloopairReportBuffer* mapped)
 {
     uint16_t core = 0;
-    // The Classic Controller has no stick buttons, so they're free to use for
-    // the buttons of the Wii Remote itself. Splatoon asks you to press "2" on
-    // the Wii Remote to activate the motion controls.
-    if (mapped->buttons & BTN(BLOOPAIR_PRO_BUTTON_STICK_L))
-        core |= CORE_ONE;
-    if (mapped->buttons & (BTN(BLOOPAIR_PRO_BUTTON_STICK_R) | BTN(BLOOPAIR_PRO_RESERVED)))
-        core |= CORE_TWO;
+    if (isRightJoycon(controller)) {
+        const BloopairReportBuffer* raw = &controller->reportBuffer;
+        uint32_t b = raw->buttons;
+        if (b & BTN(SWITCH_BUTTON_A))     core |= CORE_A;
+        if (b & BTN(SWITCH_TRIGGER_ZR))   core |= CORE_B;
+        if (b & BTN(SWITCH_BUTTON_X))     core |= CORE_ONE;
+        if (b & BTN(SWITCH_BUTTON_B))     core |= CORE_TWO;
+        if (b & BTN(SWITCH_BUTTON_Y))     core |= CORE_MINUS;
+        if (b & BTN(SWITCH_BUTTON_PLUS))  core |= CORE_PLUS;
+        if (b & BTN(SWITCH_BUTTON_HOME))  core |= CORE_HOME;
+        // stick = d-pad (internal y axis points down)
+        if (raw->right_stick_x >  500)    core |= CORE_RIGHT;
+        if (raw->right_stick_x < -500)    core |= CORE_LEFT;
+        if (raw->right_stick_y >  500)    core |= CORE_DOWN;
+        if (raw->right_stick_y < -500)    core |= CORE_UP;
+        return core;
+    }
+
+    uint32_t b = mapped->buttons;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_A))       core |= CORE_A;
+    if (b & BTN(BLOOPAIR_PRO_TRIGGER_ZR))     core |= CORE_B;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_X))       core |= CORE_ONE;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_B))       core |= CORE_TWO;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_MINUS))   core |= CORE_MINUS;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_PLUS))    core |= CORE_PLUS;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_HOME))    core |= CORE_HOME;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_RIGHT))   core |= CORE_RIGHT;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_LEFT))    core |= CORE_LEFT;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_DOWN))    core |= CORE_DOWN;
+    if (b & BTN(BLOOPAIR_PRO_BUTTON_UP))      core |= CORE_UP;
     return core;
 }
 
@@ -299,12 +329,12 @@ static void sendStatusReport(Controller* controller, int extConnected)
     mapControllerInput(controller, &controller->reportBuffer, &mapped);
 
     uint8_t rep[7];
-    uint16_t core = buildCoreButtons(&mapped);
+    uint16_t core = buildCoreButtons(controller, &mapped);
     rep[0] = WM_REPORT_ID_STATUS;
     rep[1] = core >> 8;
     rep[2] = core & 0xff;
     // flags: 0x01 battery low, 0x02 extension connected, 0x04 speaker, 0x08 ir
-    uint8_t flags = extConnected ? 0x02 : 0x00;
+    uint8_t flags = (extConnected && wm->mplsActive) ? 0x02 : 0x00;
     if (controller->irEnabled) {
         flags |= 0x08;
     }
@@ -506,6 +536,11 @@ static void handleRead(Controller* controller, uint32_t address, uint16_t len)
             sendReadData(controller, 8, offset, NULL, 0);
             return;
         }
+    }
+
+    if (region == REGION_CLASSIC) {
+        sendReadData(controller, 7, offset, NULL, 0);
+        return;
     }
 
     uint32_t pos = 0;
@@ -849,11 +884,8 @@ static uint16_t gyroToMpls(int32_t rate, uint8_t* slow)
     return CLAMP(v, 0, 0x3fff);
 }
 
-static void buildMplsData(Controller* controller, uint8_t* out)
+static void updateGyroBias(Controller* controller)
 {
-    // Controller motion is in SDL convention: x = right, y = up, z = towards the player.
-    // The Wii Remote's frame is x = right, y = forward (towards the screen), z = up.
-    // The M+ reports pitch (around x), roll (around y) and yaw (around z).
     WiimotePlusState* wm = &controller->wm;
 
     // Track the gyro's zero offset while the controller is held still, so a resting
@@ -887,6 +919,75 @@ static void buildMplsData(Controller* controller, uint8_t* out)
         }
     }
 
+}
+
+// Emulated pointer: integrate the gyro and draw the two sensor bar dots
+#define PTR_MAX_X   25600
+#define PTR_MAX_Y   19200
+#define PTR_DIVIDER 64   // lower = faster cursor
+#define DOT_HALF    75   // half the distance between the dots
+
+static void updatePointer(Controller* controller)
+{
+    WiimotePlusState* wm = &controller->wm;
+
+    // R = put the cursor back in the middle
+    uint32_t center = BTN(SWITCH_TRIGGER_R);
+    if (controller->reportBuffer.buttons & center) {
+        wm->ptrX = 0;
+        wm->ptrY = 0;
+        return;
+    }
+
+    int32_t up    = controller->gyro[0] - (wm->gyroBias[0] >> 8);
+    int32_t right = -(controller->gyro[1] - (wm->gyroBias[1] >> 8));
+    // ignore tiny movements (noise)
+    if (right > 8 || right < -8) wm->ptrX = CLAMP(wm->ptrX + right, -PTR_MAX_X, PTR_MAX_X);
+    if (up > 8 || up < -8)       wm->ptrY = CLAMP(wm->ptrY + up, -PTR_MAX_Y, PTR_MAX_Y);
+}
+
+static void buildIr(Controller* controller, uint8_t* out, uint8_t len)
+{
+    WiimotePlusState* wm = &controller->wm;
+
+    // the camera sees the sensor bar move against the movement of the remote
+    int32_t x = 512 - wm->ptrX / PTR_DIVIDER;
+    int32_t y = 384 - wm->ptrY / PTR_DIVIDER;
+    uint16_t x1 = CLAMP(x - DOT_HALF, 0, 1023);
+    uint16_t x2 = CLAMP(x + DOT_HALF, 0, 1023);
+    uint16_t yy = CLAMP(y, 0, 767);
+
+    memset(out, 0xff, len);
+    if (len == 12) {
+        // extended format: 3 bytes per dot
+        out[0] = x1 & 0xff;
+        out[1] = yy & 0xff;
+        out[2] = ((yy >> 8) << 6) | ((x1 >> 8) << 4) | 3;
+        out[3] = x2 & 0xff;
+        out[4] = yy & 0xff;
+        out[5] = ((yy >> 8) << 6) | ((x2 >> 8) << 4) | 3;
+    } else if (len == 10) {
+        // basic format: 5 bytes per pair of dots
+        out[0] = x1 & 0xff;
+        out[1] = yy & 0xff;
+        out[2] = ((yy >> 8) << 6) | ((x1 >> 8) << 4) | ((yy >> 8) << 2) | (x2 >> 8);
+        out[3] = x2 & 0xff;
+        out[4] = yy & 0xff;
+    }
+}
+
+static void buildMplsData(Controller* controller, uint8_t* out)
+{
+    // Controller motion is in SDL convention: x = right, y = up, z = towards the player.
+    // The Wii Remote's frame is x = right, y = forward (towards the screen), z = up.
+    // The M+ reports pitch (around x), roll (around y) and yaw (around z).
+    WiimotePlusState* wm = &controller->wm;
+
+    int32_t g[3];
+    for (int k = 0; k < 3; k++) {
+        g[k] = controller->gyro[k] - (wm->gyroBias[k] >> 8);
+    }
+
     int32_t pitch = -g[0];
     int32_t yaw   = g[1];
     // Pitch, roll and the accelerometer's x/forward axes are all flipped together (the sensor frame
@@ -899,7 +1000,7 @@ static void buildMplsData(Controller* controller, uint8_t* out)
     uint16_t r = gyroToMpls(roll, &rs);
     uint16_t y = gyroToMpls(yaw, &ys);
 
-    int extConnected = wm->mplsMode != MPLS_MODE_DISABLED;
+    int extConnected = 0; // nothing plugged into the remote
 
     out[0] = y & 0xff;
     out[1] = r & 0xff;
@@ -933,73 +1034,30 @@ static void buildAccel(Controller* controller, uint8_t* acc, uint16_t* coreLsb)
     *coreLsb = ((x & 0x3) << 13) | (((y >> 1) & 1) << 5) | (((z >> 1) & 1) << 6);
 }
 
-// Splatoon's hidden motion control mode is unlocked with: hold D-pad down + B, press ZL + ZR,
-// then press "2" on the Wii Remote. While the macro runs, the console is sent that sequence
-// instead of the real buttons. Variant 0 keeps down + B held while "2" is pressed, variant 1
-// lets go of everything first.
-#define MACRO_TICKS TICKS_MS(1700)
-
-static void applyMacro(WiimotePlusState* wm, BloopairReportBuffer* mapped)
-{
-    uint16_t t = wm->macroTicks;
-    if (!t) {
-        return;
-    }
-
-    const uint32_t hold = BTN(BLOOPAIR_PRO_BUTTON_DOWN) | BTN(BLOOPAIR_PRO_BUTTON_B);
-    const uint32_t zz = BTN(BLOOPAIR_PRO_TRIGGER_ZL) | BTN(BLOOPAIR_PRO_TRIGGER_ZR);
-    const uint32_t two = BTN(BLOOPAIR_PRO_BUTTON_STICK_R);
-
-    uint32_t b;
-    if (t < TICKS_MS(600)) {
-        b = hold;
-    } else if (t < TICKS_MS(900)) {
-        b = hold | zz;
-    } else if (t < TICKS_MS(1200)) {
-        b = wm->macroVariant ? 0 : hold;
-    } else {
-        b = (wm->macroVariant ? 0 : hold) | two;
-    }
-
-    mapped->buttons = b;
-}
-
 static void sendInput(Controller* controller)
 {
     WiimotePlusState* wm = &controller->wm;
 
     BloopairReportBuffer mapped;
     mapControllerInput(controller, &controller->reportBuffer, &mapped);
-    applyMacro(wm, &mapped);
+    updateGyroBias(controller);
+    updatePointer(controller);
 
     // extension data
     uint8_t ext[21];
     memset(ext, 0, sizeof(ext));
 
     if (wm->mplsActive) {
-        wm->mplsFrame ^= 1;
-        if (wm->mplsMode == MPLS_MODE_CLASSIC && !wm->mplsFrame) {
-            // classic controller data passed through the M+
-            buildClassicData(&mapped, 1, ext);
-            // the M+ drops the LSB of the left stick axes to make room for d-pad up/left
-            ext[0] = (ext[0] & ~1) | (ext[5] & 1);
-            ext[1] = (ext[1] & ~1) | ((ext[5] >> 1) & 1);
-            ext[4] |= 0x01; // extension connected
-            ext[5] &= ~0x03; // not M+ data
-        } else {
-            buildMplsData(controller, ext);
-        }
+        buildMplsData(controller, ext);
     } else {
-        uint8_t extLen = buildClassicData(&mapped, wm->classicFormat, ext);
-        // the rest of the extension bytes read as 0xff on a classic controller
-        memset(ext + extLen, 0xff, sizeof(ext) - extLen);
+        memset(ext, 0xff, sizeof(ext));
     }
 
     uint8_t acc[3];
     uint16_t accLsb;
     buildAccel(controller, acc, &accLsb);
 
-    uint16_t buttons = buildCoreButtons(&mapped);
+    uint16_t buttons = buildCoreButtons(controller, &mapped);
     if (buttons != wm->lastCoreButtons) {
         wm->lastCoreButtons = buttons;
         wmlog("wii remote buttons: 1=%d 2=%d", (buttons & CORE_ONE) != 0, (buttons & CORE_TWO) != 0);
@@ -1038,14 +1096,10 @@ static void sendInput(Controller* controller)
         pos += 3;
     }
     if (irLen) {
-        // no IR points visible
-        memset(&rep[pos], 0xff, irLen);
+        buildIr(controller, &rep[pos], irLen);
         pos += irLen;
     }
     if (extBytes) {
-        if (!wm->mplsActive && wm->extEncrypted) {
-            wiimoteEncrypt(&controller->cryptoState, ext, ext, 0, extBytes);
-        }
         memcpy(&rep[pos], ext, extBytes);
         pos += extBytes;
     }
@@ -1176,7 +1230,12 @@ int WiimotePlus_Tick(Controller* controller)
         mapControllerInput(controller, &controller->reportBuffer, &mapped);
 
         const uint32_t combo = BTN(BLOOPAIR_PRO_BUTTON_MINUS) | BTN(BLOOPAIR_PRO_BUTTON_STICK_L) | BTN(BLOOPAIR_PRO_BUTTON_STICK_R);
-        if ((mapped.buttons & combo) == combo) {
+        int pressed = (mapped.buttons & combo) == combo;
+        if (isRightJoycon(controller)) {
+            const uint32_t jc = BTN(SWITCH_BUTTON_PLUS) | BTN(SWITCH_BUTTON_STICK_R);
+            pressed = (controller->reportBuffer.buttons & jc) == jc;
+        }
+        if (pressed) {
             if (!wm->comboLatched && ++wm->comboTicks >= COMBO_HOLD_TICKS) {
                 wm->comboLatched = 1;
                 wm->comboTicks = 0;
@@ -1187,36 +1246,6 @@ int WiimotePlus_Tick(Controller* controller)
         } else {
             wm->comboTicks = 0;
             wm->comboLatched = 0;
-        }
-    }
-
-    // Dojo code macro: Plus + Minus held for a second (only in Wii Remote Plus mode)
-    if (wm->macroTicks) {
-        if (++wm->macroTicks >= MACRO_TICKS) {
-            wm->macroTicks = 0;
-        }
-    }
-    if (controller->isReady && controller->mapping && wm->active) {
-        BloopairReportBuffer mapped;
-        mapControllerInput(controller, &controller->reportBuffer, &mapped);
-
-        const uint32_t macroCombo = BTN(BLOOPAIR_PRO_BUTTON_PLUS) | BTN(BLOOPAIR_PRO_BUTTON_MINUS);
-        if ((mapped.buttons & macroCombo) == macroCombo) {
-            if (!wm->macroLatched && !wm->macroTicks && ++wm->macroHoldTicks >= COMBO_HOLD_TICKS) {
-                wm->macroLatched = 1;
-                wm->macroHoldTicks = 0;
-                // alternate between the two variants on every run
-                static uint8_t macroRuns = 0;
-                wm->macroVariant = macroRuns++ & 1;
-                wm->macroTicks = 1;
-                // short buzz to confirm
-                wm->rumbleDouble = 0;
-                wm->rumbleOn = 0;
-                wm->rumbleTicks = TICKS_MS(120);
-            }
-        } else {
-            wm->macroHoldTicks = 0;
-            wm->macroLatched = 0;
         }
     }
 
