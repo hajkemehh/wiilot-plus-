@@ -1,10 +1,9 @@
 ![Banner](Bloopair.png?raw=true)
 > **This is an unofficial fork of [GaryOderNichts/Bloopair](https://github.com/GaryOderNichts/Bloopair)**
-> that adds an experimental **Wii Remote Plus mode**: your controller's gyro can be used for motion aiming in
-> games that support a Wii Remote Plus with a Classic Controller, for example the TV player's motion controls in
-> Splatoon's Battle Dojo. See [Wii Remote Plus mode](#wii-remote-plus-mode-gyro-aiming--unofficial-fork).
+> that adds an experimental **Wii Remote Plus mode**: your controller's sensors can be used for motion aiming in
+> games that support a Wii Remote Plus (#wii-remote-plus-mode--unofficial-fork).
 > Everything else is unchanged Bloopair. Not affiliated with or endorsed by the Bloopair author.
-> Tested with a Nintendo Switch Pro Controller and Splatoon 1 only.
+> Tested with a Nintendo Switch  joy con right (left works too but not always) Controller and Just dance 2019 
 
 # Bloopair
 Bloopair allows connecting controllers from other consoles like native Wii U Pro Controllers on the Wii U.  
