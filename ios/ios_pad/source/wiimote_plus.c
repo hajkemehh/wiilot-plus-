@@ -652,12 +652,8 @@ static void handleWrite(Controller* controller, uint32_t address, const uint8_t*
     }
 
     if (dev == 0xa2) {
-        // speaker; same responses bloopair uses for the pro controller (no speaker)
-        if (reg == 0x08) {
-            sendAck(controller, WM_REPORT_ID_MEMORY_WRITE, 7);
-        } else {
-            sendAck(controller, WM_REPORT_ID_MEMORY_WRITE, 0);
-        }
+        // speaker: no sound, but accept every write like a real wii remote does
+        sendAck(controller, WM_REPORT_ID_MEMORY_WRITE, 0);
         return;
     }
 
@@ -1327,31 +1323,6 @@ int WiimotePlus_Tick(Controller* controller)
     // delayed "extension connected" status report after a (simulated) extension change
     if (wm->pendingStatusTicks && --wm->pendingStatusTicks == 0) {
         sendStatusReport(controller, 1);
-    }
-
-    // left Joy-Con: Minus + Capture held for a second = use it as a Nunchuk
-    if (controller->isReady && isLeftJoycon(controller)) {
-        const uint32_t jc = BTN(SWITCH_BUTTON_MINUS) | BTN(SWITCH_BUTTON_CAPTURE);
-        if ((controller->reportBuffer.buttons & jc) == jc) {
-            if (!wm->macroLatched && ++wm->macroHoldTicks >= COMBO_HOLD_TICKS) {
-                int enable = !wm->nunchuk;
-                if (wm->active) {
-                    setMode(controller, 0);
-                }
-                wm->nunchuk = enable;
-                wm->macroLatched = 1;
-                wm->macroHoldTicks = 0;
-                wm->rumbleDouble = enable;
-                wm->rumbleOn = 0;
-                wm->rumbleTicks = enable ? FEEDBACK_DOUBLE_TICKS : FEEDBACK_LONG_TICKS;
-            }
-        } else {
-            wm->macroHoldTicks = 0;
-            wm->macroLatched = 0;
-        }
-        if (wm->nunchuk) {
-            return 1; // don't send its own reports
-        }
     }
 
     if (!wm->active) {
